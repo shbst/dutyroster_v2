@@ -9,6 +9,7 @@ const defaultRotationSites={
  community:[['takatsuki_nearby','高槻病院近傍'],['remote','へき地']],
 };
 const colors=['#dce9fb','#e1efdf','#ece2f6','#f8e6dc','#dcf0ef','#f4e2ed','#e8e9ce','#e1e3f7'];
+let generationJob=null;
 let B=null,P=null,monthIndex=0,selected=null,dragging=null,toastTimer,scrollTimer;
 let route=()=>location.hash.slice(1).split('/')[0]||'home';
 async function api(path,method='GET',body){
@@ -135,6 +136,7 @@ async function readGenerationStream(response,onEvent){
   if(!line.trim())return;
   const event=JSON.parse(line);
   if(event.type==='error')throw Error(Array.isArray(event.detail)?event.detail.join('\n'):event.detail);
+  if(event.type==='cancelled'){const error=Error('生成を中止しました。');error.name='GenerationCancelled';throw error;}
   if(event.type==='result')result=event.plan;
   if(event.type==='progress')onEvent(event);
  }
@@ -160,15 +162,38 @@ function showGenerationProgress(event){
   if(log.lastElementChild?.textContent!==label){const li=document.createElement('li');li.textContent=label;log.appendChild(li);while(log.children.length>8)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
  }
 }
+async function cancelGeneration(){
+ const job=generationJob;
+ if(!job?.id||job.requested)return;
+ job.requested=true;$('#cancel-generation').disabled=true;
+ $('#cancel-generation').textContent='中止しています…';
+ $('#busy-stage').textContent='探索の停止を待っています';
+ try{
+  await api(`/plans/${job.pid}/generation/${job.id}/cancel`,'POST',{});
+ }catch(error){
+  if(generationJob===job){job.requested=false;$('#cancel-generation').disabled=false;$('#cancel-generation').textContent='探索を中止';}
+  throw error;
+ }
+}
 async function generateWithProgress(){
+ if(generationJob)return;
+ const job={pid:P.id,id:null,requested:false};generationJob=job;
  close();$('#busy').hidden=false;$('#busy-log').replaceChildren();
+ $('#cancel-generation').disabled=true;$('#cancel-generation').textContent='探索を中止';
  showGenerationProgress({stage:'生成を開始しています',completed_months:0,total_months:P.months.length});
  const started=Date.now();$('#busy-elapsed').textContent='経過 0秒';
  const timer=setInterval(()=>{$('#busy-elapsed').textContent=`経過 ${Math.floor((Date.now()-started)/1000)}秒`;},1000);
  try{
-  const response=await fetch(`/api/plans/${P.id}/generate-stream`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:P.version})});
-  P=await readGenerationStream(response,showGenerationProgress);renderCalendar();toast('当直表を生成しました。集計と未割り当てをご確認ください。');
- }finally{clearInterval(timer);$('#busy').hidden=true;}
+  const response=await fetch(`/api/plans/${job.pid}/generate-stream`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:P.version})});
+  P=await readGenerationStream(response,event=>{
+   if(event.generation_id){job.id=event.generation_id;$('#cancel-generation').disabled=job.requested;}
+   if(!job.requested)showGenerationProgress(event);
+  });
+  renderCalendar();toast(job.requested?'中止が間に合わず、当直表の保存が完了しました。結果をご確認ください。':'当直表を生成しました。集計と未割り当てをご確認ください。');
+ }catch(error){
+  if(error.name!=='GenerationCancelled')throw error;
+  toast('生成を中止しました。途中の結果は保存していません。');
+ }finally{clearInterval(timer);generationJob=null;$('#busy').hidden=true;$('#cancel-generation').disabled=true;}
 }
 async function loadPlan(id){P=await api('/plans/'+id);monthIndex=Math.min(monthIndex,P.months.length-1);selected=null;localStorage.setItem('duty-plan',String(id));renderCalendar();}
 async function perform(path,body={}){P=await api(`/plans/${P.id}${path}`,'POST',{version:P.version,...body});close();renderCalendar();}
@@ -207,6 +232,7 @@ async function action(a,el){
  case 'select-source':selected=id;close();renderCalendar();break;
  case 'cancel-select':selected=null;renderCalendar();break;
  case 'generate':modal('自動生成しますか？',`<p>この表の対象期間全体を生成します。固定した担当者は維持し、それ以外の割り当ては作り直します。</p><div class="note">まず必要な2枠目を追加してください。生成後は「取り消し」で直前の状態に戻せます。</div><div class="dialog-actions">${btn('キャンセル','close')}${btn('自動生成を開始','run-generate','primary')}</div>`);break;
+ case 'cancel-generation':await cancelGeneration();break;
  case 'run-generate':await generateWithProgress();break;
  case 'undo':await perform('/undo');toast('直前の変更を取り消しました');break;
  case 'finalize':modal('当直表を確定',`<p>未割り当てと必須条件を確認し、現在の当直表を確定します。</p><p class="muted">勤務間隔や診療科への確認も済ませてから確定してください。</p><div class="dialog-actions">${btn('戻る','close')}${btn('確定する','confirm-finalize','primary')}</div>`);break;

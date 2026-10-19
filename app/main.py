@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from queue import Queue, Empty
-from threading import Thread, Event as ThreadEvent
+from threading import Thread, Lock, Event as ThreadEvent
 import json
 import secrets
 import calendar
@@ -19,6 +19,8 @@ from .solver import generate
 from .rotations import ROTATION_SITES, normalize_legacy_rotation
 
 ROOT=Path(__file__).resolve().parent.parent
+_generation_jobs={}
+_generation_jobs_lock=Lock()
 
 @asynccontextmanager
 async def lifespan(app):
@@ -268,15 +270,27 @@ def run_generation(pid, data, progress=None):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE'); writable(db,pid,data.version)
         snapshot(db,pid,'自動生成'); persist_slots(db,result); bump(db,pid)
-        db.execute('INSERT INTO generation_runs(plan_id,seed,result,inputs) VALUES(?,?,?,?)',(pid,seed,json.dumps(report),json.dumps({'members':members,'holidays':custom,'external':external,'rule_version':3},ensure_ascii=False)))
+        db.execute('INSERT INTO generation_runs(plan_id,seed,result,inputs) VALUES(?,?,?,?)',(pid,seed,json.dumps(report),json.dumps({'members':members,'holidays':custom,'external':external,'rule_version':6},ensure_ascii=False)))
     return get_plan(pid)
+
+@app.post('/api/plans/{pid}/generation/{generation_id}/cancel')
+def cancel_generation(pid:int,generation_id:str):
+    with _generation_jobs_lock:
+        job=_generation_jobs.get(generation_id)
+        if job is None: return {'requested':False}
+        if job['pid']!=pid: raise HTTPException(404,'生成処理が見つかりません')
+        job['stopped'].set()
+    return {'requested':True}
+
 
 @app.post('/api/plans/{pid}/generate-stream')
 def generate_stream(pid:int,data:Version):
     # Validate before opening the stream so ordinary HTTP errors stay actionable.
     with connect() as db: writable(db,pid,data.version)
     async def events():
-        queue=Queue(); stopped=ThreadEvent()
+        queue=Queue(); stopped=ThreadEvent(); generation_id=secrets.token_urlsafe(24)
+        with _generation_jobs_lock:
+            _generation_jobs[generation_id]={'pid':pid,'stopped':stopped}
         def progress(**info):
             if stopped.is_set(): raise ValueError('進捗画面との接続が終了したため生成を中止しました。')
             queue.put({'type':'progress',**info})
@@ -285,20 +299,22 @@ def generate_stream(pid:int,data:Version):
                 result=run_generation(pid,data,progress)
                 queue.put({'type':'result','plan':result})
             except HTTPException as exc:
-                queue.put({'type':'error','detail':exc.detail})
+                queue.put({'type':'cancelled'} if stopped.is_set() else {'type':'error','detail':exc.detail})
             except ValueError as exc:
-                queue.put({'type':'error','detail':str(exc)})
+                queue.put({'type':'cancelled'} if stopped.is_set() else {'type':'error','detail':str(exc)})
             except Exception:
                 logging.exception('Streaming generation failed')
                 queue.put({'type':'error','detail':'生成処理でエラーが発生しました。画面を再読み込みして状態を確認してください。'})
+            finally:
+                with _generation_jobs_lock: _generation_jobs.pop(generation_id,None)
         Thread(target=worker,daemon=True).start()
         try:
-            yield json.dumps({'type':'progress','stage':'生成を開始しています','completed_months':0},ensure_ascii=False)+'\n'
+            yield json.dumps({'type':'progress','stage':'生成を開始しています','completed_months':0,'generation_id':generation_id},ensure_ascii=False)+'\n'
             while True:
                 try: event=await asyncio.to_thread(queue.get,True,1)
                 except Empty: event={'type':'heartbeat'}
                 yield json.dumps(event,ensure_ascii=False)+'\n'
-                if event['type'] in ('result','error'): break
+                if event['type'] in ('result','error','cancelled'): break
         finally:
             stopped.set()
     return StreamingResponse(events(),media_type='application/x-ndjson',headers={'X-Accel-Buffering':'no'})

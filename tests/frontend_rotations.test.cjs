@@ -108,3 +108,61 @@ test('generation stream rejects errors and missing completion',async()=>{
   await assert.rejects(run('readGenerationStream(response,()=>{})'),event.type==='error'?/条件を確認/:/接続が途切れ/);
  }
 });
+
+test('cancelled stream reports cancellation and releases the reader',async()=>{
+ const run=frontend({});
+ run(`globalThis.released=false;globalThis.cancelled=false;let done=false;
+ const encoded=new TextEncoder().encode(JSON.stringify({type:'cancelled'})+'\\n');
+ globalThis.response={ok:true,body:{getReader:()=>({read:async()=>done?{done:true}:(done=true,{value:encoded,done:false}),cancel:async()=>{cancelled=true},releaseLock:()=>{released=true}})}};`);
+ await assert.rejects(run('readGenerationStream(response,()=>{})'),{name:'GenerationCancelled'});
+ assert.equal(run('released&&cancelled'),true);
+});
+
+test('cancel button targets the active generation only once',async()=>{
+ const run=frontend({});
+ run(`globalThis.elements={};document.querySelector=s=>elements[s]??(elements[s]={});
+ globalThis.requests=[];api=async(...args)=>{requests.push(args);return {requested:true};};
+ generationJob={pid:7,id:'active-job',requested:false};`);
+ await run('cancelGeneration()');await run('cancelGeneration()');
+ assert.equal(run('requests.length'),1);
+ assert.equal(run('requests[0][0]'),'/plans/7/generation/active-job/cancel');
+ assert.equal(run("elements['#cancel-generation'].disabled"),true);
+ assert.equal(run('generationJob.requested'),true);
+});
+
+test('cancel request failure allows retry',async()=>{
+ const run=frontend({});
+ run(`globalThis.elements={};document.querySelector=s=>elements[s]??(elements[s]={});
+ api=async()=>{throw Error('通信失敗');};generationJob={pid:7,id:'active-job',requested:false};`);
+ await assert.rejects(run('cancelGeneration()'),/通信失敗/);
+ assert.equal(run('generationJob.requested'),false);
+ assert.equal(run("elements['#cancel-generation'].disabled"),false);
+});
+
+test('generation cancellation resets the overlay and permits another run',async()=>{
+ const run=frontend({});
+ run(`globalThis.elements={};document.querySelector=s=>elements[s]??(elements[s]={replaceChildren(){}});
+ close=()=>{};showGenerationProgress=()=>{};globalThis.messages=[];toast=m=>messages.push(m);
+ globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
+ P={id:7,version:2,months:['2027-04']};fetch=async()=>({});api=async()=>({requested:true});
+ readGenerationStream=async(response,progress)=>{progress({generation_id:'active-job'});await cancelGeneration();const e=Error('cancelled');e.name='GenerationCancelled';throw e;};`);
+ await run('generateWithProgress()');
+ assert.equal(run('generationJob'),null);
+ assert.equal(run("elements['#busy'].hidden"),true);
+ assert.match(run('messages[0]'),/途中の結果は保存していません/);
+ await run('generateWithProgress()');
+ assert.equal(run('messages.length'),2);
+});
+
+test('completed save wins a cancellation race and displays the saved result',async()=>{
+ const run=frontend({});
+ run(`globalThis.elements={};document.querySelector=s=>elements[s]??(elements[s]={replaceChildren(){}});
+ close=()=>{};showGenerationProgress=()=>{};globalThis.message='';toast=m=>{message=m;};renderCalendar=()=>{};
+ globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
+ P={id:7,version:2,months:['2027-04']};fetch=async()=>({});api=async()=>({requested:false});
+ readGenerationStream=async(response,progress)=>{progress({generation_id:'active-job'});await cancelGeneration();return {id:7,version:3};};`);
+ await run('generateWithProgress()');
+ assert.equal(run('P.version'),3);
+ assert.match(run('message'),/保存が完了/);
+ assert.equal(run('generationJob'),null);
+});

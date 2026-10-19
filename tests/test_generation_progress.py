@@ -73,3 +73,47 @@ def test_progress_is_yielded_while_worker_is_still_running(client,monkeypatch):
             release.set()
             await iterator.aclose()
     asyncio.run(read())
+
+
+def test_cancel_stops_generation_without_saving_and_cleans_up(client,monkeypatch):
+    import asyncio
+    from threading import Event
+    from app.main import generate_stream,Version,_generation_jobs
+    member(client);p=plan(client,'2027-04-03','2027-04-03')
+    release=Event()
+    def searching(*args,progress=None):
+        progress(stage='探索中')
+        assert release.wait(5)
+        progress(stage='探索を継続中')
+        raise AssertionError('Cancellation must interrupt before saving')
+    monkeypatch.setattr('app.main.generate',searching)
+    async def read():
+        iterator=generate_stream(p['id'],Version(version=p['version'])).body_iterator
+        try:
+            first=json.loads(await anext(iterator));gid=first['generation_id']
+            assert client.post(f'/api/plans/{p["id"]+1}/generation/{gid}/cancel').status_code==404
+            response=client.post(f'/api/plans/{p["id"]}/generation/{gid}/cancel')
+            assert response.json()=={'requested':True}
+            release.set()
+            messages=[]
+            async for line in iterator: messages.append(json.loads(line))
+            assert messages[-1]=={'type':'cancelled'}
+            assert not any(m['type']=='result' for m in messages)
+            assert gid not in _generation_jobs
+            assert client.post(f'/api/plans/{p["id"]}/generation/{gid}/cancel').json()=={'requested':False}
+        finally:
+            release.set();await iterator.aclose()
+    asyncio.run(read())
+    saved=client.get(f'/api/plans/{p["id"]}').json()
+    assert saved['version']==p['version'] and saved['slots']==p['slots']
+    assert saved['history']==p['history']
+
+
+def test_empty_generation_is_rejected_without_overwriting_saved_plan(client):
+    member(client,end='2027-03-31')
+    p=plan(client,'2027-04-03','2027-04-03')
+    response=client.post(f'/api/plans/{p["id"]}/generate',json={'version':p['version']})
+    assert response.status_code==422
+    saved=client.get(f'/api/plans/{p["id"]}').json()
+    assert saved['version']==p['version'] and saved['slots']==p['slots']
+    assert saved['history']==p['history']

@@ -1,6 +1,6 @@
 import pytest
 from ortools.sat.python import cp_model
-from app.solver import enforce_plan_fairness, fairness_bounds
+from app.solver import enforce_plan_fairness, fairness_checkpoints
 from app.rules import validate
 
 
@@ -42,7 +42,10 @@ def test_timeout_never_returns_unbalanced_fallback(monkeypatch):
         enforce_plan_fairness(p,ss,[],ms,{},42)
 
 
-def test_quotas_account_for_different_eligible_days():
+def test_departing_members_have_a_separate_cumulative_checkpoint():
     p,ss,ms=fixture()
-    ms[1]['periods']=[{'start':'2026-06-01','end':'2026-06-30'}]
-    assert fairness_bounds(p,ss,ms)=={1:(9,10),2:(4,5)}
+    ms[1]['periods']=[{'start':'2026-06-01','end':'2026-06-28'}]
+    assert fairness_checkpoints(p,ms)==[
+        {'end':'2026-06-30','members':(1,2)},
+        {'end':'2026-07-31','members':(1,)},
+    ]

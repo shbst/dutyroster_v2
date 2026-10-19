@@ -38,7 +38,8 @@ def test_solver_transitions(first, second, allowed, days, locked):
     # With an unlocked second slot, the only candidate must be used iff allowed.
     slots=[slot(1, days[0], first), slot(2, days[1], second, locked)]
     p=dict(start=days[0], end=days[1])
-    if locked and not allowed:
+    # A separate month containing only an impossible enabled slot must fail.
+    if not allowed and (locked or days[0][:7]!=days[1][:7]):
         with pytest.raises(ValueError, match='矛盾'):
             generate(p, slots, [], [person()], {}, 42)
     else:
