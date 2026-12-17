@@ -52,7 +52,7 @@ class Period(BaseModel):
         return self
 
 class Rotation(Period):
-    kind:Literal['anesthesia','psychiatry','outpatient','community','remote']
+    kind:Literal['anesthesia','internal_c','psychiatry','outpatient','community','remote']
     hospital:str=Field(default='',max_length=80)
 
     @model_validator(mode='after')

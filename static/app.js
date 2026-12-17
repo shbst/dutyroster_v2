@@ -1,10 +1,10 @@
 'use strict';
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const kinds={anesthesia:'麻酔科',outpatient:'外来研修',psychiatry:'精神科',community:'地域研修'};
+const kinds={anesthesia:'麻酔科',internal_c:'内科C',outpatient:'外来研修',psychiatry:'精神科',community:'地域研修'};
 // Older running servers do not yet return rotation_sites in bootstrap.
 const defaultRotationSites={
- anesthesia:[['','院内']],outpatient:[['','院内']],
+ anesthesia:[['','院内']],internal_c:[['','院内']],outpatient:[['','院内']],
  psychiatry:[['','院内'],['shin_abuyama','新阿武山病院']],
  community:[['takatsuki_nearby','高槻病院近傍'],['remote','へき地']],
 };
@@ -101,7 +101,7 @@ function renderAnesthesiaStatus(rows){
  if(!rows)return '<p class="note">麻酔科の内訳表示にはPythonサーバーの更新が必要です。サーバーを再起動して再読み込みしてください。</p>';
  if(!rows.length)return '';
  const cell=c=>`<td>${c.count} / ${c.target}回<br><span class="pill ${c.met?'green':'amber'}">${c.met?'達成':'未達'}</span></td>`;
- return `<section class="card summary-card"><div class="summary-head"><h2>麻酔科の内訳</h2><span class="pill">優先条件</span></div><div class="table-scroll"><table><thead><tr><th>メンバー・研修期間</th><th>平日当直<br>目安2回</th><th>休日系<br>目安2回</th><th>金曜当直<br>目安1回</th><th>判定</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}<br><small class="muted">${esc(r.start)} 〜 ${esc(r.end)}</small></td>${cell(r.checks.weekday_night)}${cell(r.checks.holiday_duty)}${cell(r.checks.friday_night)}<td><span class="pill ${r.all_met?'green':'amber'}">${r.all_met?'達成':'要確認'}</span></td></tr>`).join('')}</tbody></table></div><p class="footer-note" style="padding:0 20px 16px">この案・表示月の麻酔科研修期間内を集計。休日系は休日日直または明け休日の当直です。金曜当直は平日当直と休日系に重複計上できます。各目安以上で達成とし、未達でも保存・確定できます。</p></section>`;
+ return `<section class="card summary-card"><div class="summary-head"><h2>麻酔科の内訳</h2><span class="pill">優先条件</span></div><div class="table-scroll"><table><thead><tr><th>メンバー・研修期間</th><th>平日当直<br>目安2回</th><th>休日系<br>目安2回</th><th>金曜当直<br>目安1回</th><th>判定</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}<br><small class="muted">${esc(r.start)} 〜 ${esc(r.end)}</small></td>${cell(r.checks.weekday_night)}${cell(r.checks.holiday_duty)}${cell(r.checks.friday_night)}<td><span class="pill ${r.all_met?'green':'amber'}">${r.all_met?'達成':'要確認'}</span></td></tr>`).join('')}</tbody></table></div><p class="footer-note" style="padding:0 20px 16px">この案・表示月の麻酔科研修期間内を集計。休日系は休日日直または明け休日の当直です。金曜当直は平日当直と休日系に重複計上できます。各目安以上で達成とし、未達でも保存・確定できます。翌日が平日の当直は1人月1回までの必須条件です。</p></section>`;
 }
 function renderSummary(){
  if(!P)return;const month=P.months[monthIndex],rs=P.summaries[month]||[],slots=P.slots.filter(s=>s.enabled&&s.date.startsWith(month)),filled=slots.filter(s=>s.member_id).length;

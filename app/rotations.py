@@ -1,6 +1,7 @@
 """Allowed rotation placements; shared API metadata for the registration form."""
 ROTATION_SITES = {
     'anesthesia': [['', '院内']],
+    'internal_c': [['', '院内']],
     'outpatient': [['', '院内']],
     'psychiatry': [['', '院内'], ['shin_abuyama', '新阿武山病院']],
     'community': [['takatsuki_nearby', '高槻病院近傍'], ['remote', 'へき地']],

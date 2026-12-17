@@ -5,6 +5,7 @@ from math import gcd
 from datetime import date, timedelta
 from threading import Event, Thread
 from ortools.sat.python import cp_model
+from .rules import rotation_night_limits
 from .rules import YEAR2, dates, eligible, reasons, holiday, holiday_duty, category, rotation_on, anesthesia_groups, shifts_conflict, exact_month_members, validate
 
 GAP_PENALTIES = {1:400,2:260,3:180,4:110,5:60,6:25,7:5}
@@ -74,6 +75,21 @@ def solve_with_progress(solver, model, progress, *, require_solution=True, compl
         # Optimality of the feasibility model says nothing about the objective.
         if status==cp_model.OPTIMAL: status=cp_model.FEASIBLE
     return status
+
+
+def add_rotation_night_limits(model, slots, members, custom, variables):
+    groups = {}
+    for m in members:
+        if not m['rotations']:
+            continue
+        for s in slots:
+            v = variables.get((s['id'], m['id']))
+            if v is not None:
+                for key in rotation_night_limits(m, s, custom):
+                    groups.setdefault(key, []).append(v)
+    for group in groups.values():
+        if len(group) > 1:
+            model.add_at_most_one(group)
 
 
 def generate(plan, slots, external, members, custom, seed, progress=None):
@@ -162,6 +178,7 @@ def _generate(plan, slots, external, members, custom, seed, progress, windows, i
             model.add(sum(candidates)<=y)
             miss=model.new_bool_var(f'missing_{sid}'); model.add(miss==y-sum(candidates)); missing.append(miss)
             if holiday(d,custom): missing_holiday.append(miss)
+        add_rotation_night_limits(model, group, members, custom, x)
         for s in group:
             if s['number']==2:
                 first=next(t for t in group if t['date']==s['date'] and t['kind']==s['kind'] and t['number']==1)
@@ -365,6 +382,7 @@ def enforce_plan_fairness(plan, slots, external, members, custom, seed, progress
     exact={month:{m['id'] for m in exact_month_members(plan,members,month)} for month in months}
     ordered=sorted(filled,key=lambda s:s['date'])
     add_cumulative_fairness(model,plan,members,filled,variables)
+    add_rotation_night_limits(model, filled, members, custom, variables)
     for m in members:
         mid=m['id']
         for month in months:

@@ -13,11 +13,12 @@ function frontend(bootstrap){
  return expression=>vm.runInContext(expression,ctx);
 }
 
-test('old bootstrap without rotation_sites renders all four rotations',()=>{
+test('old bootstrap without rotation_sites renders all rotations',()=>{
  const run=frontend({members:[]});
- for(const kind of ['anesthesia','outpatient','psychiatry','community']){
+ for(const kind of ['anesthesia','internal_c','outpatient','psychiatry','community']){
   const html=run(`rotationRow({kind:'${kind}',hospital:'',start:'2027-04-01',end:'2027-04-30'})`);
   assert.match(html,/name="hospital"/);
+  if(kind==='internal_c')assert.match(html,/value="internal_c" selected>内科C/);
  }
  assert.match(run("placementOptions('anesthesia','shin_abuyama')"),/value="" selected>院内/);
  assert.doesNotMatch(run("placementOptions('anesthesia','')"),/新阿武山/);

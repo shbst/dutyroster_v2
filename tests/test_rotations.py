@@ -5,7 +5,7 @@ from app import db
 from test_app import client, member
 
 @pytest.mark.parametrize('kind,hospital',[
-    ('anesthesia',''),('outpatient',''),('psychiatry',''),
+    ('anesthesia',''),('internal_c',''),('outpatient',''),('psychiatry',''),
     ('psychiatry','shin_abuyama'),('community','takatsuki_nearby'),('community','remote'),
 ])
 def test_valid_placements_round_trip(client,kind,hospital):
@@ -17,7 +17,7 @@ def test_valid_placements_round_trip(client,kind,hospital):
     assert client.put(f'/api/members/{mid}',json=payload).status_code==200
 
 @pytest.mark.parametrize('kind,hospital',[
-    ('anesthesia','shin_abuyama'),('anesthesia','remote'),('outpatient','shin_abuyama'),
+    ('anesthesia','shin_abuyama'),('anesthesia','remote'),('internal_c','remote'),('outpatient','shin_abuyama'),
     ('psychiatry','remote'),('community','shin_abuyama'),('community','unknown'),
 ])
 def test_invalid_placements_rejected(client,kind,hospital):
@@ -52,7 +52,7 @@ def test_placement_metadata(client):
     assert response.headers['cache-control']=='no-store'
     sites=response.json()['rotation_sites']
     assert sites=={
-        'anesthesia':[['','院内']], 'outpatient':[['','院内']],
+        'anesthesia':[['','院内']], 'internal_c':[['','院内']], 'outpatient':[['','院内']],
         'psychiatry':[['','院内'],['shin_abuyama','新阿武山病院']],
         'community':[['takatsuki_nearby','高槻病院近傍'],['remote','へき地']],
     }

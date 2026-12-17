@@ -8,6 +8,8 @@ YEAR2 = date(2027, 4, 1)
 JP = holidays.Japan(years=range(2026, 2029), language='ja')
 
 HARD_RULES = [
+ '麻酔科・内科Cの研修中は、同じ日の当直に各科1名までです。日直は対象外です。',
+ '麻酔科研修中の当直で翌日が平日のものは、当直日を基準に1人につき月1回までです。',
  '対象は2026年4月入職の成人系メンバー。登録した当直対象期間内に割り当てます。',
  '同じ日の日直・当直の兼任、同じ人の2枠への配置は禁止します。当直の翌日は日直・当直とも不可。日直の翌日はどちらも可能です。',
  '1年目は月4回の上限を設けず、有効な枠をすべて埋めるよう配置します。2年目（2027年4月以降）は月4回ちょうどです。2年目の必須回数は1か月全体を含む表の対象者に適用します。',
@@ -130,10 +132,27 @@ def shifts_conflict(a, b):
     return gap == 0 or (gap == 1 and a['kind'] == 'night')
 
 
+NIGHT_LIMIT_DEPARTMENTS = {'anesthesia': '麻酔科', 'internal_c': '内科C'}
+
+
+def rotation_night_limits(m, s, custom):
+    """Each key groups assignments that may occur at most once in a plan."""
+    if s['kind'] != 'night':
+        return
+    d = date.fromisoformat(s['date'])
+    for r in rotation_on(m, d):
+        department = NIGHT_LIMIT_DEPARTMENTS.get(r['kind'])
+        if department:
+            yield ('department', s['date'], department)
+        if r['kind'] == 'anesthesia' and not holiday_duty(s, custom):
+            yield ('before_weekday', s['date'][:7], m['id'])
+
+
 def validate(slots, members, custom):
     by_id = {m['id']:m for m in members}
     errors = []
     grouped = {}
+    seen_limits = set()
     for s in slots:
         if s['enabled'] and s['kind']=='day' and not holiday(date.fromisoformat(s['date']),custom):
             errors.append(f"{s['date']}：平日に日直枠は設定できません")
@@ -143,6 +162,15 @@ def validate(slots, members, custom):
             errors.append('未登録のメンバーです'); continue
         for reason in reasons(m,s,custom): errors.append(f"{s['date']} {m['name']}：{reason}")
         if not s['enabled']: errors.append(f"{s['date']}：無効な枠に割り当てがあります")
+        if s['enabled']:
+            for key in rotation_night_limits(m, s, custom):
+                if key in seen_limits:
+                    rule, period, subject = key
+                    if rule == 'department':
+                        errors.append(f"{period}：{subject}研修中の当直は同日に1名までです")
+                    else:
+                        errors.append(f"{period} {m['name']}：麻酔科研修中の翌日が平日の当直は月1回までです")
+                seen_limits.add(key)
         grouped.setdefault(m['id'],[]).append(s)
     for mid, assigned in grouped.items():
         ordered = sorted(assigned,key=lambda s:s['date'])
