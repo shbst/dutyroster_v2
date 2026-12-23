@@ -8,7 +8,9 @@ import sys
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.main import Member, check_all
+from app.main import Member, check_all, custom_holidays
+from app.db import EXCEPTIONS_SCHEMA, all_members
+from app.approvals import prior_plans
 from fastapi import HTTPException
 
 
@@ -64,6 +66,8 @@ def resolve(conn, records):
 
 
 def write_records(conn, resolved):
+    conn.execute(EXCEPTIONS_SCHEMA)
+    previous = prior_plans(conn, all_members(conn), custom_holidays(conn))
     for old, member in resolved:
         if old:
             # Preserve existing full name, color and archived state.
@@ -82,7 +86,7 @@ def write_records(conn, resolved):
         for e in member.events:
             conn.execute('INSERT OR IGNORE INTO training_events(member_id,date,kind) VALUES(?,?,?)',
                          (mid, e.date.isoformat(), e.kind))
-    check_all(conn)
+    check_all(conn, previous=previous)
     conn.execute('UPDATE plans SET version=version+1')
 
 

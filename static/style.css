@@ -6,3 +6,17 @@
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 
 .busy-card{width:min(620px,94vw);max-height:94dvh;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:20px;box-shadow:0 15px 60px #263d631a}.busy-card progress{width:100%;height:12px;accent-color:#6484b8}.busy-card #busy-stage{font-weight:600;color:#344e7b}.busy-card #busy-month,.busy-card #busy-candidates{margin:8px 0;font-size:.8rem}#busy-log{text-align:left;font-size:.78rem;color:var(--muted);line-height:1.8;padding-left:22px;margin:18px 0;max-height:150px;overflow:auto}
+.rule-warnings{margin:0 0 14px}
+.review-list{max-height:36dvh;overflow:auto}
+.review-list ul,.rule-warnings ul{padding:0;list-style:none;margin:0}
+.review-list li,.rule-warnings li{overflow-wrap:anywhere}
+.review-list li+li,.rule-warnings li+li{border-top:1px solid #ebdfcc;margin-top:10px;padding-top:10px}
+.rule-duties{margin-top:4px;color:#68553a;font-size:.8rem}
+.choice-list details summary{cursor:pointer;font-size:.85rem;padding:10px 0}
+.choice-list details .choice{width:100%;margin-top:8px}
+.dialog-actions{flex-wrap:wrap}
+.extension-range{margin:0 0 14px;padding:12px 16px;background:#e8f0fa;border-radius:12px;color:#375680;font-size:.85rem;line-height:1.7}
+.extension-error{color:#8f3945}
+#extend-plan-form .muted{font-size:.83rem;line-height:1.6}
+#extend-plan-form .form-grid>*{min-width:0}
+#extend-plan-form select{width:100%}

@@ -167,3 +167,92 @@ test('completed save wins a cancellation race and displays the saved result',asy
  assert.match(run('message'),/保存が完了/);
  assert.equal(run('generationJob'),null);
 });
+
+test('approval retries only the original request with the reviewed scopes',async()=>{
+ const run=frontend({});
+ run(`globalThis.calls=[];
+  confirmExceptions=async items=>items[0].message==='翌日';
+  fetch=async(path,options)=>{
+   calls.push([path,JSON.parse(options.body)]);
+   return calls.length===1?{ok:false,json:async()=>({detail:{code:'confirmation_required',violations:[{token:'exact',message:'翌日'}]}})}:{ok:true,json:async()=>({version:5})};
+  };`);
+ const result=await run("api('/plans/3/assignment','POST',{version:4,slot_id:5,target_id:8})");
+ assert.equal(result.version,5);
+ assert.deepEqual(JSON.parse(run("JSON.stringify(calls)")),[
+  ['/api/plans/3/assignment',{version:4,slot_id:5,target_id:8}],
+  ['/api/plans/3/assignment',{version:4,slot_id:5,target_id:8,confirmations:['exact']}]
+ ]);
+});
+
+test('cancel and non-waivable errors never retry',async()=>{
+ const run=frontend({});
+ run(`globalThis.calls=0;globalThis.prompts=0;
+  confirmExceptions=async()=>{prompts++;return false;};
+  fetch=async()=>({ok:false,json:async()=>({detail:++calls===1?{code:'confirmation_required',violations:[{token:'t'}]}:'固定中'})});`);
+ await assert.rejects(run("api('/plans/3/assignment','POST',{})"),{name:'ReviewCancelled'});
+ assert.equal(run('calls'),1);
+ await assert.rejects(run("api('/plans/3/assignment','POST',{})"),/固定中/);
+ assert.equal(run('calls'),2);assert.equal(run('prompts'),1);
+});
+
+test('streamed review pauses for approval and restarts generation with the same version',async()=>{
+ const run=frontend({});
+ run(`globalThis.elements={};document.querySelector=s=>elements[s]??(elements[s]={replaceChildren(){}});
+  close=()=>{};showGenerationProgress=()=>{};toast=()=>{};renderCalendar=()=>{};
+  globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
+  globalThis.requests=[];P={id:7,version:2,months:['2027-04']};
+  confirmExceptions=async items=>items.length===1;
+  fetch=async(path,options)=>{
+   requests.push(JSON.parse(options.body));
+   const event=requests.length===1?{type:'error',detail:{code:'confirmation_required',candidate_id:'proposal',violations:[{token:'reviewed'}]}}:{type:'result',plan:{id:7,version:3}};
+   const value=new TextEncoder().encode(JSON.stringify(event));let done=false;
+   return {ok:true,body:{getReader:()=>({read:async()=>done?{done:true}:(done=true,{value,done:false}),cancel:async()=>{},releaseLock(){}})}};
+  };`);
+ await run('generateWithProgress()');
+ assert.equal(run('P.version'),3);
+ assert.deepEqual(JSON.parse(run('JSON.stringify(requests)')),[{version:2},{version:2,confirmations:['reviewed'],candidate_id:'proposal'}]);
+});
+
+test('existing and approved warnings escape plan and member names',()=>{
+ const run=frontend({});
+ const html=run("ruleWarnings([{approved:false,message:'<img>',duties:['A']},{approved:true,message:'上限',duties:['<b>B</b>']}])");
+ assert.match(html,/既存の違反 1件・許可済み 1件/);
+ assert.match(html,/&lt;b&gt;/);assert.doesNotMatch(html,/<img>/);
+});
+
+test('extension choices handle any month count, year rollover and leap day',()=>{
+ const run=frontend({});
+ assert.equal(run("nextDate('2027-02-28')"),'2027-03-01');
+ assert.equal(run("nextDate('2027-12-31')"),'2028-01-01');
+ assert.equal(run("extensionEnds('2027-03-01')[2]"),'2027-05-31');
+ assert.equal(run("extensionEnds('2027-03-01')[11]"),'2028-02-29');
+ assert.equal(run("extensionEnds('2027-03-01').at(-1)"),'2028-03-31');
+ assert.equal(run("extensionEnds('2028-04-01').length"),0);
+ assert.equal(run("extensionName('当直表（〜2027/03/31）','2027-05-15')"),'当直表（〜2027/05/15）');
+});
+
+test('extension form synchronizes month and custom date and keeps the entered title',()=>{
+ const run=frontend({});
+ run(`P={id:8,version:12,status:'final',end:'2027-02-28',start:'2026-12-01',name:'冬の当直'};
+  const form={elements:{end:{value:'2027-03-31'},name:{value:'冬の当直（〜2027/03/31）'}}},months={};
+  document.querySelector=s=>s==='#extend-plan-form'?form:months;
+  modal=(title,body)=>{globalThis.html=body};
+  extendPlan();`);
+ assert.match(run('html'),/追加開始日　2027-03-01/);
+ assert.match(run('html'),/data-version="12"/);
+ assert.match(run('html'),/min="2027-03-01" max="2028-03-31"/);
+ run("months.value='2027-05-31';months.onchange()");
+ assert.equal(run("form.elements.end.value"),'2027-05-31');
+ assert.equal(run("form.elements.name.value"),'冬の当直（〜2027/05/31）');
+ run("form.elements.name.value='春';form.elements.end.value='2027-05-15';form.elements.end.onchange()");
+ assert.equal(run('months.value'),'');
+ assert.equal(run('form.elements.name.value'),'春');
+});
+
+test('new draft opens on the added month and shows the actual generation range',()=>{
+ const run=frontend({});
+ run("P={months:['2026-12','2027-01','2027-02','2027-03','2027-04','2027-05'],generation_start:'2027-03-01',end:'2027-05-20'}");
+ assert.equal(run('firstAddedMonth(P)'),3);
+ assert.match(run('generationMessage(P)'),/2027-03-01 〜 2027-05-20/);
+ assert.equal(run('firstAddedMonth({})'),0);
+});

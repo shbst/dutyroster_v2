@@ -12,10 +12,66 @@ const colors=['#dce9fb','#e1efdf','#ece2f6','#f8e6dc','#dcf0ef','#f4e2ed','#e8e9
 let generationJob=null;
 let B=null,P=null,monthIndex=0,selected=null,dragging=null,toastTimer,scrollTimer;
 let route=()=>location.hash.slice(1).split('/')[0]||'home';
+function ruleDetails(v){
+ return `<li>${v.plan?`<strong>${esc(v.plan)}</strong><br>`:''}${esc(v.message)}<div class="rule-duties">${v.duties.map(esc).join('<br>')}</div></li>`;
+}
+function ruleWarnings(items=[]){
+ if(!items.length)return '';
+ const count=items.filter(i=>i.approved).length;
+ return `<details class="issues rule-warnings"><summary>勤務条件の確認　既存の違反 ${items.length-count}件・許可済み ${count}件</summary>
+ <p>既存の違反があっても別の勤務を編集できます。自動生成の対象期間では、未固定の自動割り当てを次回見直します。</p>
+ <ul>${items.map(v=>ruleDetails({...v,plan:v.approved?'許可済み':'既存の違反'})).join('')}</ul></details>`;
+}
+function confirmExceptions(items,generated=false){
+ // Keep the editor underneath so cancel also keeps unsaved form inputs.
+ const dialog=document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby','review-title');
+ dialog.innerHTML=`<h2 id="review-title">勤務条件の例外を許可しますか？</h2>
+  <p>次の${items.length}件が勤務条件に違反します。許可は表示した勤務の組み合わせに限ります。</p>
+  <div class="issues review-list"><ul>${items.map(ruleDetails).join('')}</ul></div>
+  <p>${generated?'許可すると、表示した回数で今回の生成結果を保存します。キャンセルすると元の表が残ります。':'許可すると、対象の手動指定を固定し、次回以降の自動生成でも維持します。未固定の自動割り当ては再配置します。'}</p>
+  <div class="dialog-actions"><button type="button" autofocus>キャンセル</button><button type="button" class="primary">例外を許可して続ける</button></div>`;
+ return new Promise(resolve=>{
+  const [cancel,approve]=$$('button',dialog);
+  cancel.onclick=()=>dialog.close();
+  approve.onclick=()=>dialog.close('approved');
+  dialog.addEventListener('close',()=>{dialog.remove();resolve(dialog.returnValue==='approved');},{once:true});
+  document.body.appendChild(dialog);dialog.showModal();
+ });
+}
+function requestError(detail){
+ const message=Array.isArray(detail)?detail.map(x=>typeof x==='string'?x:x.msg).join('\n'):detail;
+ const error=Error(typeof message==='string'?message:'処理に失敗しました');
+ if(detail?.code==='confirmation_required'){
+  error.violations=detail.violations;
+  error.candidateId=detail.candidate_id;
+ }
+ return error;
+}
+async function withConfirmation(body,send){
+ let request=body;
+ for(;;){
+  try{return await send(request);}
+  catch(error){
+   if(!error.violations?.length)throw error;
+   const tokens=error.violations.map(v=>v.token);
+   if(tokens.every(token=>request.confirmations?.includes(token)))throw Error('条件を再確認してください。');
+   if(!await confirmExceptions(error.violations,!!error.candidateId)){
+    const cancelled=Error('キャンセルしました。変更は保存していません。');
+    cancelled.name='ReviewCancelled';throw cancelled;
+   }
+   request={...request,confirmations:[...(request.confirmations||[]),...tokens]};
+   if(error.candidateId)request.candidate_id=error.candidateId;
+  }
+ }
+}
 async function api(path,method='GET',body){
- const r=await fetch('/api'+path,{method,cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
+ return withConfirmation(body,async request=>{
+ const r=await fetch('/api'+path,{method,cache:'no-store',headers:request?{'Content-Type':'application/json'}:{},body:request?JSON.stringify(request):undefined});
  if(r.status===405&&method==='DELETE'&&path.startsWith('/plans/'))throw Error('接続先は削除機能のない旧サーバーです。WSLでサーバーを再起動し、接続先のポートを確認してください。');
- if(!r.ok){let e=await r.json().catch(()=>({detail:'通信できませんでした。'}));let d=e.detail;throw Error(Array.isArray(d)?d.map(x=>typeof x==='string'?x:x.msg).join('\n'):(d||'処理に失敗しました'));}return r.json();
+ if(!r.ok){const e=await r.json().catch(()=>({detail:'通信できませんでした。'}));throw requestError(e.detail);}
+ return r.json();
+ });
 }
 function toast(msg,error=false){clearTimeout(toastTimer);const t=$('#toast');t.textContent=msg;t.className=error?'error':'';t.hidden=false;toastTimer=setTimeout(()=>t.hidden=true,error?12000:4500);}
 function modal(title,body){$('#dialog-content').innerHTML=`<div class="dialog-header"><h2>${esc(title)}</h2><button data-action="close" aria-label="閉じる">×</button></div>${body}`;if(!$('#dialog').open)$('#dialog').showModal();}
@@ -28,7 +84,7 @@ function home(){
  $('#app').innerHTML=head('YOUR DUTY WORKSPACE','無理のない当直を、みんなで。','条件に沿って作成し、カレンダーで直感的に調整。')+
  `<div class="welcome-grid"><section class="card start-card"><div><div class="step-line"><b>01 メンバー登録</b><span>—</span><b>02 自動生成</b><span>—</span><b>03 調整・確定</b></div><h2>次の当直表をつくる</h2><p>研修の予定と勤務の間隔を考慮して、<br>一人ひとりにバランスのよい割り当てを。</p></div><div class="actions">${btn('＋ 当直表を作成','new-plan','primary')}<a class="text-button" href="#members">メンバーを管理 ↗</a></div></section><section class="card stats-card"><div class="stat-row"><span class="muted">登録メンバー</span><strong>${active}<small>名</small></strong></div><div class="stat-row"><span class="muted">保存した当直表</span><strong>${B.plans.length}<small>件</small></strong></div><div class="stat-row"><span class="muted">対象コホート</span><strong>2026<small>年4月入職</small></strong></div></section></div>`+
  `<div class="section-title"><h2>保存した当直表</h2><a class="muted" href="#calendar">カレンダーへ ↗</a></div>${planRows()}`+
- `<div class="section-title"><h2>割り当てのルール</h2><span class="pill">自動生成・手動編集に適用</span></div><div class="rules-grid">${[['必須条件','必ず守るルール',B.hard_rules,'✓',''],['優先条件','可能な範囲で調整するルール',B.soft_rules,'≈','soft']].map(([t,sub,rs,icon,cl])=>`<section class="card card-pad"><div class="rule-title"><span class="rule-icon ${cl}">${icon}</span><div><h2>${t}</h2><small class="muted">${sub}</small></div></div><ol class="rule-list">${rs.map((r,i)=>`<li><span>${String(i+1).padStart(2,'0')}</span><div>${esc(r)}</div></li>`).join('')}</ol></section>`).join('')}</div>`+
+ `<div class="section-title"><h2>割り当てのルール</h2><span class="pill">自動生成・手動編集に適用</span></div><div class="rules-grid">${[['必須条件','手動指定の例外は確認後に適用',B.hard_rules,'✓',''],['優先条件','可能な範囲で調整するルール',B.soft_rules,'≈','soft']].map(([t,sub,rs,icon,cl])=>`<section class="card card-pad"><div class="rule-title"><span class="rule-icon ${cl}">${icon}</span><div><h2>${t}</h2><small class="muted">${sub}</small></div></div><ol class="rule-list">${rs.map((r,i)=>`<li><span>${String(i+1).padStart(2,'0')}</span><div>${esc(r)}</div></li>`).join('')}</ol></section>`).join('')}</div>`+
  `<div class="note">名称はすべて「当直」で統一。希望日・外科副直・振休申請は対象外です。通常業務を含む休日確保や、麻酔科への事前確認はこのアプリでは判定しません。</div><div class="section-title"><h2>病院独自の休日</h2>${btn('＋ 休日を登録','holiday')}</div><p class="muted">土日・日本の祝日は自動で反映します。年末年始などは追加登録できます。</p><div class="actions">${Object.entries(B.holidays).filter(([,n])=>n!==false).map(([d,n])=>`<span class="pill">${d} ${esc(n)}</span>`).join('')||'<small class="muted">追加の休日はありません</small>'}</div>`+renderWorkingDays(B.holidays);
 }
 function renderWorkingDays(holidays={}){
@@ -66,6 +122,61 @@ function memberForm(id){
 function newPlan(){modal('当直表を作成',`<form id="plan-form"><label>タイトル<input name="name" value="当直表" required maxlength="80"></label><div class="form-grid"><label>開始日<input name="start" type="date" value="2027-04-01" min="2026-04-01" max="2028-03-31" required></label><label>終了日<input name="end" type="date" value="2027-04-30" min="2026-04-01" max="2028-03-31" required></label></div><div class="note">休日は日直・当直各1枠を用意します。平日の初期枠は週3日までですが、自動配置では土日祝を優先し、平日の空きを許容します。作成後に2枠目を指定できます。</div><div class="dialog-actions">${btn('キャンセル','close')}<button type="submit" class="primary">カレンダーを作成</button></div></form>`);}
 function calendarEmpty(){ $('#app').innerHTML=head('CALENDAR','当直カレンダー','期間と必要な枠を決めて、割り当てを始めましょう。',btn('＋ 新しい当直表','new-plan','primary'))+planRows(); }
 function fmtMonth(m){const [y,n]=m.split('-');return `${y}年 ${Number(n)}月`;}
+const lastPlanDate='2028-03-31';
+function nextDate(ds){
+ const d=new Date(ds+'T00:00:00Z');
+ d.setUTCDate(d.getUTCDate()+1);
+ return d.toISOString().slice(0,10);
+}
+function extensionEnds(start){
+ const [year,month]=start.split('-').map(Number);
+ const ends=[];
+ for(let i=0; ;i++){
+  const end=new Date(Date.UTC(year,month+i,0)).toISOString().slice(0,10);
+  if(end>lastPlanDate)break;
+  ends.push(end);
+ }
+ return ends;
+}
+function extensionName(name,end){
+ const base=name.replace(/（〜\d{4}\/\d{2}\/\d{2}）$/,'');
+ return base.slice(0,67)+'（〜'+end.replaceAll('-','/')+'）';
+}
+function extendPlan(){
+ const start=nextDate(P.end),ends=extensionEnds(start);
+ if(!ends.length){toast('この表は対象期間の最終日（2028/3/31）まで作成済みです。');return;}
+ modal('期間を追加',`<form id="extend-plan-form" data-id="${P.id}" data-version="${P.version}">
+  <p><strong>#${P.id} ${esc(P.name)}</strong><br>${P.start} 〜 ${P.end} の勤務と空き枠を引き継ぎます。</p>
+  <h3>追加開始日　${start}</h3>
+  <div class="form-grid">
+   <label>追加する月数<select id="extension-length">${ends.map((end,i)=>`<option value="${end}">${i+1}か月分（${Number(end.slice(5,7))}月末まで）</option>`).join('')}<option value="">日付を指定</option></select></label>
+   <label>新しい終了日<input name="end" type="date" value="${ends[0]}" min="${start}" max="${lastPlanDate}" required></label>
+  </div>
+  <p class="muted">追加開始日の月を1か月目とします。月の途中まで追加する場合は終了日を直接指定できます。</p>
+  <label>新しい表のタイトル<input name="name" value="${esc(extensionName(P.name,ends[0]))}" maxlength="80" required></label>
+  <div class="note">元の表を残して、新しい下書きを作ります。作成後に「追加分を自動生成」を押すと、過去の勤務を考慮して追加期間だけを配置します。</div>
+  <p role="alert" class="extension-error" hidden></p>
+  <div class="dialog-actions">${btn('キャンセル','close')}<button type="submit" class="primary">期間を追加して作成</button></div>
+ </form>`);
+ const form=$('#extend-plan-form'),length=$('#extension-length'),end=form.elements.end,name=form.elements.name;
+ let initialName=name.value;
+ function updateName(){
+  if(name.value===initialName&&end.value)name.value=initialName=extensionName(P.name,end.value);
+ }
+ length.onchange=()=>{
+  if(length.value){end.value=length.value;updateName();}
+  else end.focus();
+ };
+ end.onchange=()=>{length.value=ends.includes(end.value)?end.value:'';updateName();};
+}
+function firstAddedMonth(plan){
+ return plan.generation_start?Math.max(0,plan.months.indexOf(plan.generation_start.slice(0,7))):0;
+}
+function generationMessage(plan){
+ return plan.generation_start
+  ?`追加期間（${plan.generation_start} 〜 ${plan.end}）だけを生成します。引き継いだ期間の担当者と空き枠は変更しません。`
+  :'この表の対象期間全体を生成します。';
+}
 function monthPage(month){
  const [y,m]=month.split('-').map(Number),first=new Date(y,m-1,1).getDay(),days=new Date(y,m,0).getDate(); let cells='';
  const names=Object.fromEntries(P.members.map(m=>[m.id,m]));
@@ -89,10 +200,12 @@ function renderCalendar(){
  if(!P){calendarEmpty();return;}
  monthIndex=Math.min(monthIndex,P.months.length-1);
  const final=P.status==='final';
- $('#app').innerHTML=head('CALENDAR','当直カレンダー','枠を指定して生成。担当者をタップすると編集できます。',btn('＋ 新規作成','new-plan'))+
+ $('#app').innerHTML=head('CALENDAR','当直カレンダー','枠を指定して生成。担当者をタップすると編集できます。',(P.end<lastPlanDate?btn('＋ 期間を追加','extend-plan'):'')+btn('＋ 新規作成','new-plan'))+
  `<div class="period-bar"><div><strong>${esc(P.name)}</strong> <span class="pill ${final?'green':''}">${final?'確定':'下書き・自動保存'}</span><div class="muted" style="margin-top:7px">${P.start.replaceAll('-','/')} — ${P.end.replaceAll('-','/')} · 案 #${P.id}（他の案と独立）</div></div><div class="actions"><select id="plan-select" aria-label="保存した当直表">${B.plans.map(p=>`<option value="${p.id}" ${P.id===p.id?'selected':''}>#${p.id} ${esc(p.name)} · ${p.start}</option>`).join('')}</select>${btn('当直表を削除','delete-plan','danger')}</div></div>`+
- `<div class="calendar-toolbar"><div class="month-controls">${btn('‹','prev','icon-btn','aria-label="前の月"')}<h2 id="month-title">${fmtMonth(P.months[monthIndex])}</h2>${btn('›','next','icon-btn','aria-label="次の月"')}</div><div class="actions">${!final?btn('↶ 取り消し','undo')+btn('✧ 自動生成','generate','primary'):''}${btn('PDF 出力','pdf')}${btn(final?'編集を再開':'最終確定',final?'reopen':'finalize',final?'':'mint-btn')}</div></div>`+
+ `<div class="calendar-toolbar"><div class="month-controls">${btn('‹','prev','icon-btn','aria-label="前の月"')}<h2 id="month-title">${fmtMonth(P.months[monthIndex])}</h2>${btn('›','next','icon-btn','aria-label="次の月"')}</div><div class="actions">${!final?btn('↶ 取り消し','undo')+btn(P.generation_start?'✧ 追加分を自動生成':'✧ 自動生成','generate','primary'):''}${btn('PDF 出力','pdf')}${btn(final?'編集を再開':'最終確定',final?'reopen':'finalize',final?'':'mint-btn')}</div></div>`+
  `<div id="selection"></div><div class="calendar-shell"><div class="month-track" id="month-track">${P.months.map(monthPage).join('')}</div><div class="legend"><span>← 横スクロール・スワイプで月を移動 →</span><span><strong>日直</strong> 9:00〜17:00　 <strong>当直</strong> 17:00〜翌日</span></div></div><div id="summary"></div><div id="diagnostics"></div><p class="footer-note">当直の終了時間は研修時期で異なります。確定前に院内の運用をご確認ください。勤務間隔は日付の差で表示しています。</p><details class="footer-note"><summary>最近の変更</summary>${P.history.map(h=>`<div>${esc(h.created_at)} · ${esc(h.action)}</div>`).join('')||'変更履歴はありません'}</details>`;
+ const range=P.generation_start?`<p class="extension-range">自動生成の対象　<strong>${P.generation_start} 〜 ${P.end}</strong>　引き継いだ期間は集計に含め、再配置しません。</p>`:'';
+ $('#selection').insertAdjacentHTML('beforebegin',range+ruleWarnings(P.rule_warnings));
  const track=$('#month-track');track.scrollLeft=track.clientWidth*monthIndex;
  track.addEventListener('scroll',()=>{clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>{const i=Math.round(track.scrollLeft/track.clientWidth);if(i!==monthIndex&&P.months[i]){monthIndex=i;$('#month-title').textContent=fmtMonth(P.months[i]);renderSummary();}},80);},{passive:true});
  renderSummary();renderSelection();
@@ -101,7 +214,7 @@ function renderAnesthesiaStatus(rows){
  if(!rows)return '<p class="note">麻酔科の内訳表示にはPythonサーバーの更新が必要です。サーバーを再起動して再読み込みしてください。</p>';
  if(!rows.length)return '';
  const cell=c=>`<td>${c.count} / ${c.target}回<br><span class="pill ${c.met?'green':'amber'}">${c.met?'達成':'未達'}</span></td>`;
- return `<section class="card summary-card"><div class="summary-head"><h2>麻酔科の内訳</h2><span class="pill">優先条件</span></div><div class="table-scroll"><table><thead><tr><th>メンバー・研修期間</th><th>平日当直<br>目安2回</th><th>休日系<br>目安2回</th><th>金曜当直<br>目安1回</th><th>判定</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}<br><small class="muted">${esc(r.start)} 〜 ${esc(r.end)}</small></td>${cell(r.checks.weekday_night)}${cell(r.checks.holiday_duty)}${cell(r.checks.friday_night)}<td><span class="pill ${r.all_met?'green':'amber'}">${r.all_met?'達成':'要確認'}</span></td></tr>`).join('')}</tbody></table></div><p class="footer-note" style="padding:0 20px 16px">この案・表示月の麻酔科研修期間内を集計。休日系は休日日直または明け休日の当直です。金曜当直は平日当直と休日系に重複計上できます。各目安以上で達成とし、未達でも保存・確定できます。翌日が平日の当直は1人月1回までの必須条件です。</p></section>`;
+ return `<section class="card summary-card"><div class="summary-head"><h2>麻酔科の内訳</h2><span class="pill">優先条件</span></div><div class="table-scroll"><table><thead><tr><th>メンバー・研修期間</th><th>平日当直<br>目安2回</th><th>休日系<br>目安2回</th><th>金曜当直<br>目安1回</th><th>判定</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}<br><small class="muted">${esc(r.start)} 〜 ${esc(r.end)}</small></td>${cell(r.checks.weekday_night)}${cell(r.checks.holiday_duty)}${cell(r.checks.friday_night)}<td><span class="pill ${r.all_met?'green':'amber'}">${r.all_met?'達成':'要確認'}</span></td></tr>`).join('')}</tbody></table></div><p class="footer-note" style="padding:0 20px 16px">この案・表示月の麻酔科研修期間内を集計。休日系は休日日直または明け休日の当直です。金曜当直は平日当直と休日系に重複計上できます。各目安以上で達成とし、未達でも保存・確定できます。翌日が平日の当直は原則1人月1回までです。</p></section>`;
 }
 function renderSummary(){
  if(!P)return;const month=P.months[monthIndex],rs=P.summaries[month]||[],slots=P.slots.filter(s=>s.enabled&&s.date.startsWith(month)),filled=slots.filter(s=>s.member_id).length;
@@ -120,22 +233,32 @@ function renderSummary(){
  $('#diagnostics').innerHTML=(P.errors.length?`<div class="issues">${P.errors.map(esc).join('<br>')}</div>`:'')+(unfilled.length?`<details class="issues" ${P.last_run?'open':''}><summary>未割り当て ${unfilled.length}枠</summary><ul>${unfilled.map(s=>`<li>${s.date} ${s.kind==='day'?'日直':'当直'} ${s.number}枠目：${P.last_run?esc(s.reason):'自動生成、または担当者を選択してください。'}</li>`).join('')}</ul></details>`:'')+(warnings.length?`<details class="issues"><summary>勤務バランスの確認 ${warnings.length}件</summary><ul>${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></details>`:'');
 }
 function renderSelection(){if(!$('#selection'))return;const s=P.slots.find(s=>s.id===selected);$('#selection').innerHTML=s?`<div class="selection-bar"><span>${s.date}の担当者を移動・交換します。移動先の枠をタップ。</span>${btn('キャンセル','cancel-select','text-button')}</div>`:'';}
+function assignmentChoices(s,rs){
+ const active=[],outside=[];
+ for(const m of P.members.filter(m=>!m.archived)){
+  const eligible=m.periods.some(p=>p.start<=s.date&&s.date<=p.end);
+  const r=rs.find(r=>r.id===m.id);
+  (eligible?active:outside).push(`<button class="choice" data-action="assign" data-id="${s.id}" data-member="${m.id}"><span class="person"><i class="color-dot" style="background:${m.color}"></i>${esc(m.name)}</span><small>${eligible?'':'対象期間外 · '}今月 ${r?.total||0}回${m.id===s.member_id?' ✓':''}</small></button>`);
+ }
+ if(outside.length)active.push(`<details><summary>対象期間外のメンバー（${outside.length}名）</summary>${outside.join('')}</details>`);
+ return active.join('')||'<p class="muted">選択できるメンバーがいません。</p>';
+}
 function slotModal(id){
  const s=P.slots.find(s=>s.id===id);if(!s)return;
  if(selected!==null){if(selected===id){selected=null;renderCalendar();return;}return perform('/assignment',{slot_id:selected,target_id:id}).then(()=>{selected=null;renderCalendar();toast('担当者を交換・移動しました');});}
  const person=P.members.find(m=>m.id===s.member_id),month=s.date.slice(0,7),rs=P.summaries[month]||[];
  const title=`${s.date.slice(5).replace('-','/')} ${s.kind==='day'?'日直':'当直'} · ${s.number}枠目`;
  if(P.status==='final'){modal(title,`<p>${esc(person?.name||'未割り当て')}</p><div class="note">変更するには「編集を再開」を押してください。</div>`);return;}
- modal(title,`<p class="muted">${person?`現在の担当：${esc(person.name)}`:'担当者を選択してください。'}${s.locked?'（固定中）':''}</p>${person?`<div class="actions" style="margin-bottom:20px">${btn(s.locked?'固定を解除':'この割り当てを固定','lock','',`data-id="${id}"`)}${!s.locked?btn('移動・交換','select-source','',`data-id="${id}"`)+btn('割り当てを解除','unassign','danger',`data-id="${id}"`):''}</div>`:''}${!s.locked?`${!person?'<label><input type="checkbox" id="assign-locked" checked> この枠に固定する（自動生成でも担当者を維持）</label>':''}<div class="choice-list">${P.members.filter(m=>!m.archived&&m.periods.some(p=>p.start<=s.date&&s.date<=p.end)).map(m=>{const r=rs.find(r=>r.id===m.id);return `<button class="choice" data-action="assign" data-id="${id}" data-member="${m.id}"><span class="person"><i class="color-dot" style="background:${m.color}"></i>${esc(m.name)}</span><small>今月 ${r?.total||0}回${m.id===s.member_id?' ✓':''}</small></button>`;}).join('')||'<p class="muted">当直対象期間に該当するメンバーがいません。</p>'}</div><p class="footer-note">選択時に研修条件・連日勤務・月の上限をチェックします。</p>`:''}${!person?`<div class="dialog-actions">${btn('この枠を無効にする','disable-slot','danger',`data-id="${id}"`)}</div>`:''}`);
+ modal(title,`<p class="muted">${person?`現在の担当：${esc(person.name)}`:'担当者を選択してください。'}${s.locked?'（固定中）':''}</p>${person?`<div class="actions" style="margin-bottom:20px">${btn(s.locked?'固定を解除':'この割り当てを固定','lock','',`data-id="${id}"`)}${!s.locked?btn('移動・交換','select-source','',`data-id="${id}"`)+btn('割り当てを解除','unassign','danger',`data-id="${id}"`):''}</div>`:''}${!s.locked?`${!person?'<label><input type="checkbox" id="assign-locked" checked> この枠に固定する（自動生成でも担当者を維持）</label>':''}<div class="choice-list">${assignmentChoices(s,rs)}</div><p class="footer-note">勤務条件に違反する場合は、保存前に例外を許可するか確認します。</p>`:''}${!person?`<div class="dialog-actions">${btn('この枠を無効にする','disable-slot','danger',`data-id="${id}"`)}</div>`:''}`);
 }
 async function readGenerationStream(response,onEvent){
- if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.detail||'生成を開始できませんでした。');}
+ if(!response.ok){const error=await response.json().catch(()=>({}));throw requestError(error.detail||'生成を開始できませんでした。');}
  if(!response.body)throw Error('このブラウザーでは進捗表示を利用できません。');
  const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result=null;
  function receive(line){
   if(!line.trim())return;
   const event=JSON.parse(line);
-  if(event.type==='error')throw Error(Array.isArray(event.detail)?event.detail.join('\n'):event.detail);
+  if(event.type==='error')throw requestError(event.detail);
   if(event.type==='cancelled'){const error=Error('生成を中止しました。');error.name='GenerationCancelled';throw error;}
   if(event.type==='result')result=event.plan;
   if(event.type==='progress')onEvent(event);
@@ -152,7 +275,7 @@ async function readGenerationStream(response,onEvent){
 function showGenerationProgress(event){
  if(event.stage)$('#busy-stage').textContent=(event.month?`${fmtMonth(event.month)} · `:'')+event.stage;
  if(event.completed_months!==undefined){
-  const total=event.total_months??P.months.length;
+  const total=event.total_months??(P.months.length-firstAddedMonth(P));
   $('#busy-month').textContent=`月ごとの配置：${event.completed_months} / ${total}か月完了`;
   $('#busy-progress').max=total;$('#busy-progress').value=event.completed_months;
  }
@@ -180,22 +303,26 @@ async function generateWithProgress(){
  const job={pid:P.id,id:null,requested:false};generationJob=job;
  close();$('#busy').hidden=false;$('#busy-log').replaceChildren();
  $('#cancel-generation').disabled=true;$('#cancel-generation').textContent='探索を中止';
- showGenerationProgress({stage:'生成を開始しています',completed_months:0,total_months:P.months.length});
+ showGenerationProgress({stage:'生成を開始しています',completed_months:0,total_months:P.months.length-firstAddedMonth(P)});
  const started=Date.now();$('#busy-elapsed').textContent='経過 0秒';
  const timer=setInterval(()=>{$('#busy-elapsed').textContent=`経過 ${Math.floor((Date.now()-started)/1000)}秒`;},1000);
  try{
-  const response=await fetch(`/api/plans/${job.pid}/generate-stream`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:P.version})});
-  P=await readGenerationStream(response,event=>{
-   if(event.generation_id){job.id=event.generation_id;$('#cancel-generation').disabled=job.requested;}
-   if(!job.requested)showGenerationProgress(event);
+  P=await withConfirmation({version:P.version},async body=>{
+   job.id=null;$('#cancel-generation').disabled=true;
+   const response=await fetch(`/api/plans/${job.pid}/generate-stream`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+   return readGenerationStream(response,event=>{
+    if(event.generation_id){job.id=event.generation_id;$('#cancel-generation').disabled=job.requested;}
+    if(!job.requested)showGenerationProgress(event);
+   });
   });
   renderCalendar();toast(job.requested?'中止が間に合わず、当直表の保存が完了しました。結果をご確認ください。':'当直表を生成しました。集計と未割り当てをご確認ください。');
  }catch(error){
+  if(error.name==='ReviewCancelled'){toast(error.message);return;}
   if(error.name!=='GenerationCancelled')throw error;
   toast('生成を中止しました。途中の結果は保存していません。');
  }finally{clearInterval(timer);generationJob=null;$('#busy').hidden=true;$('#cancel-generation').disabled=true;}
 }
-async function loadPlan(id){P=await api('/plans/'+id);monthIndex=Math.min(monthIndex,P.months.length-1);selected=null;localStorage.setItem('duty-plan',String(id));renderCalendar();}
+async function loadPlan(id){P=await api('/plans/'+id);monthIndex=firstAddedMonth(P);selected=null;localStorage.setItem('duty-plan',String(id));renderCalendar();}
 async function perform(path,body={}){P=await api(`/plans/${P.id}${path}`,'POST',{version:P.version,...body});close();renderCalendar();}
 async function reload(){B=await api('/bootstrap');await render();}
 async function render(){
@@ -214,6 +341,7 @@ async function action(a,el){
  switch(a){
  case 'close':close();break;
  case 'new-plan':newPlan();break;
+ case 'extend-plan':extendPlan();break;
  case 'new-member':memberForm();break;
  case 'edit-member':memberForm(id);break;
  case 'add-period':$('#periods').insertAdjacentHTML('beforeend',periodRow());break;
@@ -231,11 +359,11 @@ async function action(a,el){
  case 'lock':await perform('/assignment',{slot_id:id,locked:!P.slots.find(s=>s.id===id).locked});break;
  case 'select-source':selected=id;close();renderCalendar();break;
  case 'cancel-select':selected=null;renderCalendar();break;
- case 'generate':modal('自動生成しますか？',`<p>この表の対象期間全体を生成します。固定した担当者は維持し、それ以外の割り当ては作り直します。</p><div class="note">まず必要な2枠目を追加してください。生成後は「取り消し」で直前の状態に戻せます。</div><div class="dialog-actions">${btn('キャンセル','close')}${btn('自動生成を開始','run-generate','primary')}</div>`);break;
+ case 'generate':modal('自動生成しますか？',`<p>${generationMessage(P)}対象期間の固定した担当者は維持し、それ以外の割り当ては作り直します。未確認の手動指定に違反がある場合は、例外を許可するか確認します。</p><div class="note">まず必要な2枠目を追加してください。生成後は「取り消し」で直前の状態に戻せます。</div><div class="dialog-actions">${btn('キャンセル','close')}${btn('自動生成を開始','run-generate','primary')}</div>`);break;
  case 'cancel-generation':await cancelGeneration();break;
  case 'run-generate':await generateWithProgress();break;
  case 'undo':await perform('/undo');toast('直前の変更を取り消しました');break;
- case 'finalize':modal('当直表を確定',`<p>未割り当てと必須条件を確認し、現在の当直表を確定します。</p><p class="muted">勤務間隔や診療科への確認も済ませてから確定してください。</p><div class="dialog-actions">${btn('戻る','close')}${btn('確定する','confirm-finalize','primary')}</div>`);break;
+ case 'finalize':modal('当直表を確定',`<p>未割り当てと必須条件を確認し、現在の当直表を確定します。</p>${ruleWarnings(P.rule_warnings)}<p class="muted">勤務間隔や診療科への確認も済ませてから確定してください。</p><div class="dialog-actions">${btn('戻る','close')}${btn('確定する','confirm-finalize','primary')}</div>`);break;
  case 'confirm-finalize':await perform('/finalize');B=await api('/bootstrap');toast('当直表を確定しました');break;
  case 'reopen':await perform('/reopen');B=await api('/bootstrap');break;
  case 'delete-plan':
@@ -256,6 +384,14 @@ document.addEventListener('submit',async e=>{
    const rows=sel=>$$(sel,f).map(row=>Object.fromEntries($$('input,select',row).map(i=>[i.name,i.value])));
    const body={name:f.elements.name.value,color:f.elements.color.value,archived:!!f.elements.archived?.checked,periods:rows('.period-row'),rotations:rotationPayload(rows('.rotation-row')),events:rows('.event-row')};
    await api('/members'+(f.dataset.id?'/'+f.dataset.id:''),f.dataset.id?'PUT':'POST',body);close();await reload();toast('メンバーを保存しました');
+  }else if(f.id==='extend-plan-form'){
+   const body={version:Number(f.dataset.version),name:f.elements.name.value,end:f.elements.end.value};
+   const error=$('.extension-error',f);
+   let created;
+   try{created=await api('/plans/'+f.dataset.id+'/extend','POST',body);}
+   catch(err){error.textContent=err.message;error.hidden=false;return;}
+   close();B=await api('/bootstrap');location.hash='calendar/'+created.id;
+   toast('新しい下書きを作成しました。枠を確認して「追加分を自動生成」を押してください。');
   }else if(f.id==='plan-form'){
    const body=Object.fromEntries(new FormData(f));const p=await api('/plans','POST',body);close();B=await api('/bootstrap');monthIndex=0;location.hash='calendar/'+p.id;
   }else if(f.id==='working-day-form'){

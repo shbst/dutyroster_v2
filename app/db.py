@@ -5,6 +5,13 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get('DUTY_DB', 'data/duty.sqlite3'))
 
+EXCEPTIONS_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS plan_exceptions (
+ plan_id INTEGER PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+ approvals TEXT NOT NULL
+);
+'''
+
 SCHEMA = '''
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS members (
@@ -25,7 +32,8 @@ CREATE TABLE IF NOT EXISTS holidays (date TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS working_days (date TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS plans (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
- version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, CHECK(start<=end)
+ version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ generation_start TEXT, CHECK(start<=end)
 );
 CREATE TABLE IF NOT EXISTS slots (
  id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL REFERENCES plans(id), date TEXT NOT NULL,
@@ -47,12 +55,14 @@ CREATE TABLE IF NOT EXISTS generation_runs (
 );
 CREATE INDEX IF NOT EXISTS slots_date ON slots(date);
 CREATE INDEX IF NOT EXISTS assignments_member ON assignments(member_id);
-'''
+''' + EXCEPTIONS_SCHEMA
 
 def initialize():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as db:
         db.executescript(SCHEMA)
+        if 'generation_start' not in {row['name'] for row in db.execute('PRAGMA table_info(plans)')}:
+            db.execute('ALTER TABLE plans ADD COLUMN generation_start TEXT')
         # Upgrade legacy placements without changing their scheduling meaning.
         db.execute("UPDATE rotations SET kind='community', hospital='remote' WHERE kind='remote'")
         db.execute("UPDATE rotations SET hospital='takatsuki_nearby' WHERE kind='community' AND hospital=''")

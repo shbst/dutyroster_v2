@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import date, timedelta
 import calendar
 import holidays
@@ -49,6 +50,16 @@ def eligible(m, d):
     return any(p['start'] <= d.isoformat() <= p['end'] for p in m['periods'])
 
 
+def inherited(plan, slot):
+    """Only the automatic search is restricted to the appended dates."""
+    return slot['date'] < (plan.get('generation_start') or plan['start'])
+
+
+def generation_months(plan):
+    start = plan.get('generation_start') or plan['start']
+    return sorted({d.strftime('%Y-%m') for d in dates(start,plan['end'])})
+
+
 def exact_month_members(plan, members, month):
     """Four duties are mandatory only for complete second-year calendar months."""
     first = date.fromisoformat(month+'-01')
@@ -59,15 +70,33 @@ def exact_month_members(plan, members, month):
             and any(eligible(m, d) for d in dates(first, last))]
 
 
-def exact_month_errors(plan, slots, members):
-    errors = []
+def exact_month_violations(plan, slots, members):
+    """A deficit concerns all fixed duties competing for this month's slots."""
     for month in sorted({d.strftime('%Y-%m') for d in dates(plan['start'], plan['end'])}):
+        monthly = [s for s in slots if s['enabled'] and s.get('member_id') and s['date'].startswith(month)]
+        fixed = [s for s in monthly if s.get('locked') or inherited(plan,s)]
         for m in exact_month_members(plan, members, month):
-            count = sum(s['enabled'] and s.get('member_id') == m['id']
-                        and s['date'].startswith(month) for s in slots)
-            if count != 4:
-                errors.append(f"{month} {m['name']}：2年目は月4回ちょうどが必要です（現在{count}回）")
-    return errors
+            assigned = [s for s in monthly if s['member_id'] == m['id']]
+            if len(assigned) < 4:
+                yield Violation(f"shortfall:{month}:{m['id']}:{len(assigned)}",
+                    f"{month} {m['name']}：2年目は月4回ちょうどが必要です（現在{len(assigned)}回）", fixed)
+            elif len(assigned) > 4:
+                yield monthly_limit(m, month, assigned)
+
+
+def monthly_shortfalls(plan, slots, members):
+    return (v for v in exact_month_violations(plan, slots, members) if v.rule.startswith('shortfall:'))
+
+
+def exact_month_errors(plan, slots, members, approvals=(), *, generating=False):
+    scope = generation_period(plan) if generating else plan
+    return [v.message for v in exact_month_violations(scope, slots, members) if not v.covered_by(approvals)]
+
+
+def generation_period(plan):
+    # Keep the entire first affected month for its quota, even on a mid-month extension.
+    start = plan.get('generation_start') or plan['start']
+    return {**plan, 'start':max(plan['start'], start[:7]+'-01')}
 
 def rotation_on(m, d):
     return [r for r in m['rotations'] if r['start'] <= d.isoformat() <= r['end']]
@@ -148,11 +177,36 @@ def rotation_night_limits(m, s, custom):
             yield ('before_weekday', s['date'][:7], m['id'])
 
 
-def validate(slots, members, custom):
+@dataclass
+class Violation:
+    rule: str
+    message: str
+    slots: list
+
+    def scope(self):
+        # A slot ID identifies one date, duty type and position in one plan.
+        return {'rule': self.rule, 'assignments': sorted([[s['id'], s['member_id']] for s in self.slots])}
+
+    def covered_by(self, scopes):
+        # Removing a duty can shrink an existing excess. Adding or replacing
+        # even one assignee must never reuse the old approval.
+        return any(self.rule == scope['rule'] and
+                   (not self.rule.startswith(('shortfall:', 'balance:')) or len(self.slots)==len(scope['assignments'])) and
+                   all([s['id'], s['member_id']] in scope['assignments'] for s in self.slots)
+                   for scope in scopes)
+
+
+def monthly_limit(m, month, assigned):
+    return Violation('monthly_limit', f"{month} {m['name']}：月4回上限を超えています（{len(assigned)}回）", assigned)
+
+
+def inspect_assignments(slots, members, custom):
+    """Separate invalid data from scheduling rules a user can explicitly waive."""
     by_id = {m['id']:m for m in members}
     errors = []
+    violations = []
     grouped = {}
-    seen_limits = set()
+    limits = {}
     for s in slots:
         if s['enabled'] and s['kind']=='day' and not holiday(date.fromisoformat(s['date']),custom):
             errors.append(f"{s['date']}：平日に日直枠は設定できません")
@@ -160,29 +214,44 @@ def validate(slots, members, custom):
         m = by_id.get(s['member_id'])
         if not m:
             errors.append('未登録のメンバーです'); continue
-        for reason in reasons(m,s,custom): errors.append(f"{s['date']} {m['name']}：{reason}")
+        for reason in reasons(m,s,custom):
+            violations.append(Violation('restriction:'+reason, f"{s['date']} {m['name']}：{reason}", [s]))
         if not s['enabled']: errors.append(f"{s['date']}：無効な枠に割り当てがあります")
         if s['enabled']:
             for key in rotation_night_limits(m, s, custom):
-                if key in seen_limits:
-                    rule, period, subject = key
-                    if rule == 'department':
-                        errors.append(f"{period}：{subject}研修中の当直は同日に1名までです")
-                    else:
-                        errors.append(f"{period} {m['name']}：麻酔科研修中の翌日が平日の当直は月1回までです")
-                seen_limits.add(key)
+                limits.setdefault(key, []).append(s)
         grouped.setdefault(m['id'],[]).append(s)
+    for (rule, period, subject), group in limits.items():
+        if len(group) <= 1: continue
+        if rule == 'department':
+            message = f"{period}：{subject}研修中の当直は同日に1名までです"
+            rule += ':' + subject
+        else:
+            message = f"{period} {by_id[subject]['name']}：麻酔科研修中の翌日が平日の当直は月1回までです"
+        violations.append(Violation(rule, message, group))
     for mid, assigned in grouped.items():
         ordered = sorted(assigned,key=lambda s:s['date'])
-        counts = {}
+        monthly = {}
         for s in ordered:
-            month=s['date'][:7]; counts[month]=counts.get(month,0)+1
-        for month,count in counts.items():
-            if month >= YEAR2.strftime('%Y-%m') and count>4: errors.append(f"{month} {by_id[mid]['name']}：月4回上限を超えています")
-        for a,b in zip(ordered,ordered[1:]):
-            if shifts_conflict(a,b):
-                detail='同日に複数の勤務があります' if a['date']==b['date'] else '当直の翌日に勤務があります'
-                errors.append(f"{by_id[mid]['name']}：{a['date']} と {b['date']} は{detail}")
+            monthly.setdefault(s['date'][:7], []).append(s)
+        for month, group in monthly.items():
+            if month >= YEAR2.strftime('%Y-%m') and len(group)>4:
+                violations.append(monthly_limit(by_id[mid], month, group))
+        # Check every pair, including nights hidden behind an approved double duty.
+        for i, a in enumerate(ordered):
+            for b in ordered[i+1:]:
+                if (date.fromisoformat(b['date'])-date.fromisoformat(a['date'])).days > 1: break
+                if shifts_conflict(a,b):
+                    same_day = a['date']==b['date']
+                    detail='同日に複数の勤務があります' if same_day else '当直の翌日に勤務があります'
+                    violations.append(Violation('same_day' if same_day else 'after_night',
+                        f"{by_id[mid]['name']}：{a['date']} と {b['date']} は{detail}", [a,b]))
+    return list(dict.fromkeys(errors)), violations
+
+
+def validate(slots, members, custom, approvals=()):
+    errors, violations = inspect_assignments(slots, members, custom)
+    errors.extend(v.message for v in violations if not v.covered_by(approvals))
     return list(dict.fromkeys(errors))
 
 def summary(slots,members,custom,month):
